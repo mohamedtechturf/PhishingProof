@@ -115,6 +115,50 @@ const createQuizSet = (previousIds: string[]): QuizQuestion[] => {
 
 const getLocalized = (value: Localized, language: Language): string => value[language];
 
+const getSafeDestination = (email: EmailData): string => {
+  const sender = email.senderName.en.toLowerCase();
+  const officialSites = [
+    { match: 'amazon', url: 'https://www.amazon.com/' },
+    { match: 'apple', url: 'https://www.apple.com/' },
+    { match: 'dhl', url: 'https://www.dhl.com/' },
+    { match: 'docusign', url: 'https://www.docusign.com/' },
+    { match: 'dropbox', url: 'https://www.dropbox.com/' },
+    { match: 'github', url: 'https://github.com/' },
+    { match: 'google', url: 'https://myaccount.google.com/' },
+    { match: 'linkedin', url: 'https://www.linkedin.com/' },
+    { match: 'microsoft', url: 'https://www.microsoft.com/' },
+    { match: 'netflix', url: 'https://www.netflix.com/' },
+    { match: 'paypal', url: 'https://www.paypal.com/' },
+    { match: 'spotify', url: 'https://www.spotify.com/' },
+    { match: 'zoom', url: 'https://zoom.us/' },
+  ];
+  return officialSites.find(({ match }) => sender.includes(match))?.url
+    ?? 'https://www.cisa.gov/secure-our-world/recognize-and-report-phishing';
+};
+
+const differsByOneCharacter = (left: string, right: string): boolean => {
+  if (Math.abs(left.length - right.length) > 1 || Math.min(left.length, right.length) < 5) return false;
+  let leftIndex = 0;
+  let rightIndex = 0;
+  let differences = 0;
+  while (leftIndex < left.length && rightIndex < right.length) {
+    if (left[leftIndex] === right[rightIndex]) {
+      leftIndex += 1;
+      rightIndex += 1;
+      continue;
+    }
+    differences += 1;
+    if (differences > 1) return false;
+    if (left.length > right.length) leftIndex += 1;
+    else if (right.length > left.length) rightIndex += 1;
+    else {
+      leftIndex += 1;
+      rightIndex += 1;
+    }
+  }
+  return differences + Number(leftIndex < left.length || rightIndex < right.length) === 1;
+};
+
 const SectionHeading = ({ eyebrow, title, text, accent = 'blue' }: SectionHeadingProps) => (
   <div className={`section-heading accent-${accent}`}>
     <div className="section-kicker"><span className="kicker-dot" />{eyebrow}</div>
@@ -181,14 +225,14 @@ const EmailCard = ({ email, language, pins = [], reviewState = false, isPhishing
           {email.links && email.links.length > 0 && (
             <div className={`email-links ${classForTarget('link')}`}>
               {email.links.map((link) => (
-                <a href="#" key={link.url} onClick={(event) => event.preventDefault()} dir="ltr" className="technical email-link">
+                <a href={getSafeDestination(email)} target="_blank" rel="noreferrer" key={link.url} dir="ltr" className="technical email-link" aria-label={`${link.text} (opens an official website)`}>
                   <Link2 size={15} />{link.text}
                 </a>
               ))}
             </div>
           )}
           {email.cta && (
-            <a href="#" className="email-cta" onClick={(event) => event.preventDefault()}>{getLocalized(email.cta, language)}<ArrowUpRight size={16} /></a>
+            <a href={getSafeDestination(email)} target="_blank" rel="noreferrer" className="email-cta">{getLocalized(email.cta, language)}<ArrowUpRight size={16} /></a>
           )}
           {email.attachment && (
             <div className={`attachment-chip ${classForTarget('attachment')}`} dir="ltr"><Paperclip size={15} /><span>{email.attachment}</span><span className="attachment-size">SIM</span></div>
@@ -234,7 +278,7 @@ const LearnSection = ({ language, onQuiz }: { language: Language; onQuiz: () => 
           </article>
         ))}
       </div>
-      <div className="section-cta"><div><strong>{language === 'ar' ? 'هل لاحظت النمط؟' : 'Seeing the pattern?'}</strong><span>{language === 'ar' ? 'اختبر نفسك برسائل لم ترها من قبل.' : 'Test yourself on messages you have not seen before.'}</span></div><button className="button button-primary" type="button" onClick={onQuiz}>{copy.startQuiz}<ArrowUpRight size={17} /></button></div>
+      <div className="section-cta"><div><strong>{language === 'ar' ? 'لاحظت النمط؟' : 'Seeing the pattern?'}</strong><span>{language === 'ar' ? 'جرّب رسائل جديدة وشوف هتلاحظ العلامات ولا لأ.' : 'Test yourself on messages you have not seen before.'}</span></div><button className="button button-primary" type="button" onClick={onQuiz}>{copy.startQuiz}<ArrowUpRight size={17} /></button></div>
     </section>
   );
 };
@@ -298,20 +342,33 @@ const InspectResult = ({ input, language }: { input: string; language: Language 
     const hasCredentials = Boolean(parsed.username || parsed.password);
     const hasPunycode = labels.some((label) => label.startsWith('xn--'));
     const brandMismatch = knownBrands.find(({ name, domains }) => host.includes(name) && !domains.includes(registrable));
+    const domainLabel = registrable.split('.')[0];
+    const domainSuffix = registrable.split('.').slice(1).join('.');
+    const lookalikeBrand = knownBrands.find(({ domains }) => domains.some((domain) => {
+      const officialDomain = getPublicSuffixDomain(domain) ?? domain;
+      const officialParts = officialDomain.split('.');
+      return officialParts.slice(1).join('.') === domainSuffix
+        && differsByOneCharacter(domainLabel, officialParts[0]);
+    }));
     const isIpOrLocal = /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.startsWith('[') || host === 'localhost' || host.endsWith('.local');
     const hasUnusualPort = Boolean(parsed.port && parsed.port !== (parsed.protocol === 'https:' ? '443' : '80'));
-    const redirectTarget = [...parsed.searchParams.values()].find((value) => {
-      try {
-        const target = new URL(value);
-        return ['http:', 'https:'].includes(target.protocol) && getPublicSuffixDomain(target.hostname) !== registrableDomain;
-      } catch {
-        return false;
-      }
-    });
+    const redirectTarget = [...parsed.searchParams.entries()]
+      .filter(([key]) => /^(redirect|redirect_uri|redirect_url|url|next|continue|return|return_to|destination|dest|target|goto|out)$/i.test(key))
+      .map(([, value]) => value)
+      .find((value) => {
+        try {
+          const target = new URL(value, parsed.origin);
+          return ['http:', 'https:'].includes(target.protocol)
+            && getPublicSuffixDomain(target.hostname) !== registrableDomain;
+        } catch {
+          return false;
+        }
+      });
     const signals: Localized[] = [];
     if (hasCredentials) signals.push(b('يحتوي الرابط على اسم مستخدم أو كلمة مرور قبل المضيف.', 'The URL embeds a username or password before the hostname.'));
     if (isShortened) signals.push(b('هذا نطاق مختصر يخفي الوجهة النهائية للرابط.', 'This is a URL shortener that hides the link’s final destination.'));
     if (brandMismatch) signals.push(b(`يذكر المضيف ${brandMismatch.name} لكن النطاق المسجل هو ${registrable}.`, `The hostname mentions ${brandMismatch.name}, but the registered domain is ${registrable}.`));
+    if (!brandMismatch && lookalikeBrand) signals.push(b(`النطاق ${registrable} قريب في الكتابة من نطاق خدمة معروفة. راجع كل حرف قبل المتابعة.`, `The domain ${registrable} is close in spelling to a known service. Check every character before proceeding.`));
     if (hasPunycode) signals.push(b('يحتوي اسم المضيف على أحرف دولية مشفّرة قد تخفي شكلاً مشابهاً.', 'The hostname contains encoded international characters that may disguise a look-alike.'));
     if (isIpOrLocal) signals.push(b('هذا عنوان IP أو مضيف محلي، وليس نطاقاً عاماً مسجلاً.', 'This is an IP address or local host, not a public registered domain.'));
     if (!registrableDomain && !isIpOrLocal) signals.push(b('تعذر تحديد نطاق عام مسجل لهذا المضيف.', 'A public registered domain could not be identified for this hostname.'));
@@ -383,10 +440,10 @@ const QuizSection = ({ language, quizMode, quizSet, currentIndex, answers, score
   }, [quizMode]);
 
   return (
-    <section className={`section section-quiz ${simulationExpanded ? 'is-expanded' : ''} ${simulationClosing ? 'is-closing' : ''}`} id="quiz" role={simulationExpanded ? 'dialog' : undefined} aria-modal={simulationExpanded || undefined} aria-label={simulationExpanded ? (language === 'ar' ? 'اختبار المحاكاة' : 'Simulation quiz') : undefined}>
+    <section className={`section section-quiz ${simulationExpanded ? 'is-expanded' : ''} ${simulationClosing ? 'is-closing' : ''}`} id="quiz" role={simulationExpanded ? 'dialog' : undefined} aria-modal={simulationExpanded || undefined} aria-label={simulationExpanded ? (language === 'ar' ? 'الاختبار' : 'Simulation quiz') : undefined}>
       <SectionHeading eyebrow={copy.quizEyebrow} title={copy.quizTitle} text={copy.quizText} accent="green" />
       {quizMode === 'playing' && <div className="quiz-size-control"><button className="quiz-size-toggle" type="button" aria-label={simulationExpanded ? (language === 'ar' ? 'تصغير المحاكاة' : 'Make simulation smaller') : (language === 'ar' ? 'تكبير المحاكاة' : 'Make simulation bigger')} aria-pressed={simulationExpanded} onClick={() => { if (simulationExpanded) setSimulationClosing(true); else setSimulationExpanded(true); }}>{simulationExpanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}<span>{simulationExpanded ? (language === 'ar' ? 'تصغير المحاكاة' : 'Smaller simulation') : (language === 'ar' ? 'تكبير المحاكاة' : 'Bigger simulation')}</span></button></div>}
-      {quizMode === 'intro' && <div className="quiz-intro"><div className="quiz-intro-visual"><div className="quiz-target"><CircleHelp size={42} /><span>10</span></div><div className="quiz-mini-stat"><strong>05 / 05</strong><span>{language === 'ar' ? 'تقريباً شرعي / تصيد' : 'Approx. legit / phish'}</span></div></div><div className="quiz-intro-copy"><span className="eyebrow">{copy.chooseAnswer}</span><h3>{language === 'ar' ? 'افحص البريد، ثم اتخذ قراراً هادئاً.' : 'Inspect the inbox, then make a calm call.'}</h3><p>{language === 'ar' ? 'كل جولة تعرض رسالة محاكاة. بعد إجابتك سترى سبب التصنيف والدرس الذي يستحق الاحتفاظ به.' : 'Each round shows a simulated email. After your answer, you will see the reasoning and the lesson worth keeping.'}</p><button className="button button-primary" type="button" onClick={onStart}>{copy.startQuiz}<ArrowUpRight size={17} /></button></div></div>}
+      {quizMode === 'intro' && <div className="quiz-intro"><div className="quiz-intro-visual"><div className="quiz-target"><CircleHelp size={42} /><span>10</span></div><div className="quiz-mini-stat"><strong>05 / 05</strong><span>{language === 'ar' ? 'تقريباً: سليمة / تصيّد' : 'Approx. legit / phish'}</span></div></div><div className="quiz-intro-copy"><span className="eyebrow">{copy.chooseAnswer}</span><h3>{language === 'ar' ? 'راجع الرسالة وخد قرارك بهدوء.' : 'Inspect the inbox, then make a calm call.'}</h3><p>{language === 'ar' ? 'في كل جولة هتشوف رسالة تجريبية. بعد إجابتك هتعرف سبب التصنيف وأهم حاجة تتعلمها منها.' : 'Each round shows a simulated email. After your answer, you will see the reasoning and the lesson worth keeping.'}</p><button className="button button-primary" type="button" onClick={onStart}>{copy.startQuiz}<ArrowUpRight size={17} /></button></div></div>}
       {quizMode === 'playing' && current && <div className="quiz-play"><div className="quiz-progress-row"><div><span>{copy.question} {currentIndex + 1} / {quizSet.length}</span><div className="progress-track"><div className="progress-fill" style={{ width: `${((currentIndex + (answered ? 1 : 0)) / quizSet.length) * 100}%` }} /></div></div><div className="score-badge"><Trophy size={16} /><span>{copy.score}</span><strong>{score}</strong></div></div><div className="quiz-email-heading"><span className="eyebrow">{copy.chooseAnswer}</span><h3>{getLocalized(current.subject, language)}</h3></div><EmailCard email={current} language={language} reviewState={answered} isPhishing={current.isPhishing} compact />{answered && <div className={`feedback-card ${isCorrect ? 'feedback-correct' : 'feedback-wrong'}`}><div className="feedback-title"><span className="feedback-icon">{isCorrect ? <CheckCircle2 size={20} /> : <AlertTriangle size={20} />}</span><strong>{isCorrect ? copy.correct : copy.incorrect}</strong><span className="answer-chip">{current.isPhishing ? copy.phishing : copy.legit}</span></div><div className="feedback-columns"><div><span className="feedback-label">{copy.explanation}</span><p>{getLocalized(current.explanation, language)}</p></div><div><span className="feedback-label">{current.isPhishing ? copy.redFlags : copy.legitimacy}</span><StatusList items={current.flags} language={language} positive={!current.isPhishing} /></div></div><div className="lesson-box"><LightbulbIcon /><div><strong>{copy.keyLesson}</strong><p>{getLocalized(current.lesson, language)}</p></div></div><button className="button button-primary feedback-next" type="button" onClick={onNext}>{currentIndex === quizSet.length - 1 ? copy.quizComplete : copy.nextQuestion}<ArrowUpRight size={17} /></button></div>}{!answered && <div className="answer-actions"><span>{copy.chooseAnswer}</span><div><button className="answer-button phishing-button" type="button" onClick={() => onAnswer(true)}><AlertTriangle size={19} />{copy.phishing}</button><button className="answer-button legit-button" type="button" onClick={() => onAnswer(false)}><CheckCircle2 size={19} />{copy.legit}</button></div></div>}</div>}
       {quizMode === 'complete' && <div className="quiz-results"><div className="results-hero"><div className="trophy-ring"><Trophy size={32} /></div><span className="eyebrow">{copy.quizComplete}</span><h3>{copy.yourScore} <strong>{score}<small> / {quizSet.length}</small></strong></h3><p>{rating}</p></div><div className="results-grid"><div className="review-panel"><div className="panel-title"><span>{copy.review}</span><span>{score} / {quizSet.length}</span></div><div className="review-list">{quizSet.map((question, index) => { const correct = answers[question.id] === question.isPhishing; return <div className={`review-item ${correct ? 'review-correct' : 'review-wrong'}`} key={question.id}><span className="review-number">{String(index + 1).padStart(2, '0')}</span><div><strong>{getLocalized(question.subject, language)}</strong><span>{copy.yourAnswer}: {answers[question.id] ? copy.phishing : copy.legit} · {copy.correctAnswer}: {question.isPhishing ? copy.phishing : copy.legit}</span></div><span className="review-status">{correct ? <Check size={15} /> : <X size={15} />}</span></div>; })}</div></div><div className="weak-panel"><div className="panel-title"><span>{copy.missedSkills}</span><FileWarning size={17} /></div>{missedCategories.length > 0 ? <ul>{missedCategories.map((category) => <li key={category}><span />{category}</li>)}</ul> : <div className="all-clear"><CheckCircle2 size={22} /><p>{copy.noMissedSkills}</p></div>}<div className="results-actions"><button className="button button-primary" type="button" onClick={onRetry}><RotateCcw size={17} />{copy.retry}</button><button className="button button-ghost" type="button" onClick={onBackToLearn}>{copy.backToLearn}<ArrowUpRight size={17} /></button></div></div></div></div>}
     </section>
@@ -402,7 +459,7 @@ const CheatSheet = ({ language }: { language: Language }) => {
       <div className="cheat-card">
         <div className="cheat-top">
           <div className="cheat-mark"><ShieldCheck size={23} /></div>
-          <div><span className="eyebrow">PHISHPROOF / QUICK CHECK</span><h3>{language === 'ar' ? 'قبل أن تثق، تحقّق.' : 'Before you trust, verify.'}</h3></div>
+          <div><span className="eyebrow">PHISHPROOF / QUICK CHECK</span><h3>{language === 'ar' ? 'قبل ما تثق، اتأكد.' : 'Before you trust, verify.'}</h3></div>
           <button className="button button-ghost print-button" type="button" onClick={() => window.print()}><Printer size={17} />{copy.print}</button>
         </div>
         <div className="check-grid">
